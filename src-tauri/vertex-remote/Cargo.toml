@@ -1,0 +1,40 @@
+[package]
+name = "vertex-remote"
+version = "0.1.0"
+edition = "2021"
+description = "Vertex Remote desktop engine (ECDSA P-256 mutual-signed LAN TLS WebSocket & command engine)"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+base64 = "0.22"
+sha2 = "0.10"
+hex = "0.4"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+thiserror = "2"
+log = "0.4"
+
+# ECDSA P-256 (Android Keystore compatible)
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+
+# Async runtime & LAN TLS WebSocket server
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tokio-tungstenite = "0.26"
+futures-util = "0.3"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rcgen = "0.13"
+
+# Lightweight system stats (no NVML / dGPU wake)
+sysinfo = { version = "0.33", default-features = false, features = ["system", "disk"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_System_Shutdown",
+    "Win32_System_Power",
+] }

@@ -38,6 +38,7 @@ tauri-plugin-global-shortcut = "2"
 image = "0.25.0"
 chrono = "0.4.38"
 lazy_static = "1.5.0"
+vertex-remote = { path = "vertex-remote" }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"

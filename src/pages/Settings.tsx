@@ -14,6 +14,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { useEffect } from "react";
 import { discordPresenceManager } from "@/services/DiscordPresenceManager";
 import PresetEditor from "@/features/presets/components/PresetEditor";
+import RemoteSettings from "@/features/remote/components/RemoteSettings";
 
 import { useAuthStore } from "@/stores/auth-store";
 
@@ -22,7 +23,7 @@ export default function Settings() {
   const { user, profile, isLocalMode, updateProfile } = useAuthStore();
   const { checkForUpdates, isCheckingUpdate, updateAvailable } = useAppStore();
   const [appVersion, setAppVersion] = useState("1.0.0");
-  const [activeTab, setActiveTab] = useState<"general" | "library" | "metadata" | "integrations" | "presets">("general");
+  const [activeTab, setActiveTab] = useState<"general" | "library" | "metadata" | "integrations" | "presets" | "remote">("general");
   const [newScanPath, setNewScanPath] = useState("");
   const [newExcludedApp, setNewExcludedApp] = useState("");
   const [isDeduplicating, setIsDeduplicating] = useState(false);
@@ -288,6 +289,16 @@ export default function Settings() {
           >
             Integrations
           </button>
+
+          <button 
+            onClick={() => setActiveTab("remote")}
+            className={cn(
+              "whitespace-nowrap text-left px-4 py-3 rounded-xl font-bold transition-all",
+              activeTab === "remote" ? "bg-white text-black shadow-lg shadow-white/10" : "text-white/60 hover:bg-white/5 hover:text-white"
+            )}
+          >
+            Remote
+          </button>
         </div>
 
         {/* Settings Content Area */}
@@ -465,6 +476,11 @@ export default function Settings() {
           {/* PRESETS TAB */}
           {activeTab === "presets" && (
             <PresetEditor />
+          )}
+
+          {/* REMOTE TAB */}
+          {activeTab === "remote" && (
+            <RemoteSettings />
           )}
 
           {/* LIBRARY TAB */}

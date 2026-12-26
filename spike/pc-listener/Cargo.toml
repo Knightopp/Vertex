@@ -1,0 +1,7 @@
+[package]
+name = "pc-listener"
+version = "0.1.0"
+edition = "2021"
+
+# Zero external dependencies so this Phase 0 spike compiles in ~1 second.
+# Production TLS WebSocket + ECDSA P-256 verification live in Phase 1 (vertex-remote crate).

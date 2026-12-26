@@ -108,6 +108,9 @@ pub fn run() {
             app.manage(DiscordState(Mutex::new(DiscordIpcClientWrapper::new())));
             let db = Database::new(app.handle()).expect("Failed to initialize database");
             app.manage(Mutex::new(db));
+            if let Ok(remote_state) = commands::remote::RemoteState::init(app.handle()) {
+                app.manage(remote_state);
+            }
 
             let args: Vec<String> = std::env::args().collect();
             let is_autostart = args.iter().any(|a| a == "--hidden");
@@ -265,6 +268,15 @@ pub fn run() {
             commands::system::start_recording,
             commands::system::stop_recording,
             commands::system::trim_memory,
+            commands::remote::remote_get_status,
+            commands::remote::remote_set_enabled,
+            commands::remote::remote_create_pairing,
+            commands::remote::remote_list_devices,
+            commands::remote::remote_revoke_device,
+            commands::remote::remote_list_audit,
+            commands::remote::remote_list_allowlist,
+            commands::remote::remote_approve_app,
+            commands::remote::remote_remove_allowlist_app,
         ]);
 
     #[cfg(desktop)]
