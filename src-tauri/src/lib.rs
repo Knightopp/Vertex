@@ -278,6 +278,9 @@ pub fn run() {
             commands::remote::remote_approve_app,
             commands::remote::remote_remove_allowlist_app,
             commands::remote::remote_get_live_view_status,
+            commands::remote::remote_get_supabase_status,
+            commands::remote::remote_configure_supabase,
+            commands::remote::remote_clear_supabase,
         ]);
 
     #[cfg(desktop)]

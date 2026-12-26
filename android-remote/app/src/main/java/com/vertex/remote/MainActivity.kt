@@ -18,6 +18,7 @@ import androidx.glance.appwidget.updateAll
 import com.vertex.remote.core.LanClient
 import com.vertex.remote.core.PairingPayload
 import com.vertex.remote.core.RemoteConfigStore
+import com.vertex.remote.core.RemoteRouter
 import com.vertex.remote.widget.VertexWidget
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -57,7 +58,7 @@ private fun VertexRemoteApp(config: RemoteConfigStore) {
 
     fun runAction(action: String) {
         scope.launch {
-            val res = LanClient.sendCommand(config, action)
+            val (res, route) = RemoteRouter.sendCommand(config, action)
             config.lastUpdatedMs = System.currentTimeMillis()
             if (res.ok && res.verifiedPcSignature) {
                 if (action == "get_stats") {
@@ -74,12 +75,12 @@ private fun VertexRemoteApp(config: RemoteConfigStore) {
                         config.lastStatsSummary = "Stats OK"
                     }
                 }
-                config.lastStatus = "Online (LAN)"
-                config.appendLog("OK $action (verified PC sig)")
-                feedback = "$action succeeded"
+                config.lastStatus = "Online (${route.uppercase()})"
+                config.appendLog("OK $action [$route] (verified PC sig)")
+                feedback = "$action succeeded via $route"
             } else {
                 config.lastStatus = res.errorCode ?: "Error"
-                config.appendLog("ERR $action: ${res.errorCode} ${res.errorMessage ?: ""}")
+                config.appendLog("ERR $action [$route]: ${res.errorCode} ${res.errorMessage ?: ""}")
                 feedback = "${res.errorCode}: ${res.errorMessage ?: "failed"}"
             }
             refreshUi()

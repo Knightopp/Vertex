@@ -1,13 +1,16 @@
 use std::sync::{Arc, Mutex};
 use tauri::{Manager, State};
 use vertex_remote::{
-    detect_live_view_status, now_ms, start_lan_server, AllowlistedApp, AuditLogEntry,
-    CommandEngine, LiveViewStatus, PairedDevice, PairingPayload, TlsServerHandle, DEFAULT_LAN_PORT,
+    clear_supabase_config, detect_live_view_status, load_supabase_config, now_ms,
+    save_supabase_config, start_lan_server, start_supabase_relay, AllowlistedApp, AuditLogEntry,
+    CommandEngine, LiveViewStatus, PairedDevice, PairingPayload, SupabaseRelayConfig,
+    SupabaseRelayHandle, SupabaseRelayStatus, TlsServerHandle, DEFAULT_LAN_PORT,
 };
 
 pub struct RemoteState {
     pub engine: Arc<CommandEngine>,
     pub server: Mutex<Option<TlsServerHandle>>,
+    pub supabase: Mutex<Option<SupabaseRelayHandle>>,
 }
 
 impl RemoteState {
@@ -22,18 +25,26 @@ impl RemoteState {
         let pc_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Vertex PC".to_string());
         let engine = CommandEngine::open(&db_path, pc_name)?;
 
-        // Disabled by default: only start the TLS server if user previously enabled it.
+        // Disabled by default: only start LAN TLS & Supabase relay if user previously enabled Remote.
         let mut handle = None;
+        let mut supa_handle = None;
         if engine.is_enabled() {
             match start_lan_server(engine.clone(), DEFAULT_LAN_PORT) {
                 Ok(h) => handle = Some(h),
                 Err(e) => log::error!("[vertex-remote] failed to start on boot: {e}"),
+            }
+            if let Some((cfg, rt)) = load_supabase_config(&engine) {
+                match start_supabase_relay(engine.clone(), cfg, rt, None) {
+                    Ok(h) => supa_handle = Some(h),
+                    Err(e) => log::error!("[vertex-remote] failed to start Supabase relay: {e}"),
+                }
             }
         }
 
         Ok(Self {
             engine,
             server: Mutex::new(handle),
+            supabase: Mutex::new(supa_handle),
         })
     }
 }
@@ -68,14 +79,25 @@ pub fn remote_get_status(state: State<'_, RemoteState>) -> RemoteStatus {
 pub fn remote_set_enabled(state: State<'_, RemoteState>, enabled: bool) -> Result<RemoteStatus, String> {
     state.engine.set_enabled(enabled)?;
     let mut guard = state.server.lock().unwrap();
+    let mut supa = state.supabase.lock().unwrap();
 
     if enabled {
         if guard.is_none() {
             let h = start_lan_server(state.engine.clone(), DEFAULT_LAN_PORT)?;
             *guard = Some(h);
         }
+        if supa.is_none() {
+            if let Some((cfg, rt)) = load_supabase_config(&state.engine) {
+                if let Ok(h) = start_supabase_relay(state.engine.clone(), cfg, rt, None) {
+                    *supa = Some(h);
+                }
+            }
+        }
     } else {
         if let Some(mut h) = guard.take() {
+            h.stop();
+        }
+        if let Some(mut h) = supa.take() {
             h.stop();
         }
         state.engine.pairing.clear_session();
@@ -157,4 +179,76 @@ pub fn remote_remove_allowlist_app(state: State<'_, RemoteState>, app_id: String
 #[tauri::command]
 pub fn remote_get_live_view_status() -> LiveViewStatus {
     detect_live_view_status()
+}
+
+#[tauri::command]
+pub fn remote_get_supabase_status(state: State<'_, RemoteState>) -> SupabaseRelayStatus {
+    let configured = load_supabase_config(&state.engine).is_some();
+    let guard = state.supabase.lock().unwrap();
+    if let Some(h) = guard.as_ref() {
+        h.status(configured)
+    } else {
+        SupabaseRelayStatus {
+            configured,
+            running: false,
+            connected: false,
+            owner_uid: None,
+            topic: None,
+            last_error: None,
+        }
+    }
+}
+
+#[tauri::command]
+pub fn remote_configure_supabase(
+    state: State<'_, RemoteState>,
+    url: String,
+    anon_key: String,
+    owner_uid: String,
+    refresh_token: String,
+    access_token: Option<String>,
+) -> Result<SupabaseRelayStatus, String> {
+    let cfg = SupabaseRelayConfig {
+        url,
+        anon_key,
+        owner_uid,
+    };
+    save_supabase_config(&state.engine, &cfg, &refresh_token)?;
+
+    let mut guard = state.supabase.lock().unwrap();
+    if let Some(mut prev) = guard.take() {
+        prev.stop();
+    }
+    if state.engine.is_enabled() {
+        let h = start_supabase_relay(state.engine.clone(), cfg, refresh_token, access_token)?;
+        let status = h.status(true);
+        *guard = Some(h);
+        Ok(status)
+    } else {
+        Ok(SupabaseRelayStatus {
+            configured: true,
+            running: false,
+            connected: false,
+            owner_uid: Some(cfg.owner_uid),
+            topic: None,
+            last_error: None,
+        })
+    }
+}
+
+#[tauri::command]
+pub fn remote_clear_supabase(state: State<'_, RemoteState>) -> Result<SupabaseRelayStatus, String> {
+    let mut guard = state.supabase.lock().unwrap();
+    if let Some(mut prev) = guard.take() {
+        prev.stop();
+    }
+    clear_supabase_config(&state.engine)?;
+    Ok(SupabaseRelayStatus {
+        configured: false,
+        running: false,
+        connected: false,
+        owner_uid: None,
+        topic: None,
+        last_error: None,
+    })
 }

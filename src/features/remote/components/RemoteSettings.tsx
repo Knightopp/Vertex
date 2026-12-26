@@ -2,10 +2,11 @@ import { useEffect, useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { motion } from "framer-motion";
-import { Shield, Smartphone, RefreshCw, Trash2, CheckCircle2, Copy, Monitor, AlertTriangle } from "lucide-react";
+import { Shield, Smartphone, RefreshCw, Trash2, CheckCircle2, Copy, Monitor, AlertTriangle, Cloud } from "lucide-react";
 import SectionHeading from "@/components/common/SectionHeading";
 import { cn } from "@/lib/utils";
 import { useLibraryStore } from "@/stores/library-store";
+import { supabase, supabaseUrl, supabaseAnonKey } from "@/lib/supabase";
 
 interface RemoteStatus {
   enabled: boolean;
@@ -64,9 +65,19 @@ interface LiveViewStatus {
   guidance: string;
 }
 
+interface SupabaseRelayStatus {
+  configured: boolean;
+  running: boolean;
+  connected: boolean;
+  ownerUid: string | null;
+  topic: string | null;
+  lastError: string | null;
+}
+
 export default function RemoteSettings() {
   const [status, setStatus] = useState<RemoteStatus | null>(null);
   const [liveView, setLiveView] = useState<LiveViewStatus | null>(null);
+  const [supaStatus, setSupaStatus] = useState<SupabaseRelayStatus | null>(null);
   const [pairing, setPairing] = useState<PairingPayload | null>(null);
   const [devices, setDevices] = useState<PairedDevice[]>([]);
   const [audit, setAudit] = useState<AuditLogEntry[]>([]);
@@ -77,18 +88,20 @@ export default function RemoteSettings() {
 
   const refresh = useCallback(async () => {
     try {
-      const [s, d, a, al, lv] = await Promise.all([
+      const [s, d, a, al, lv, sr] = await Promise.all([
         invoke<RemoteStatus>("remote_get_status"),
         invoke<PairedDevice[]>("remote_list_devices"),
         invoke<AuditLogEntry[]>("remote_list_audit", { limit: 30 }),
         invoke<AllowlistedApp[]>("remote_list_allowlist"),
         invoke<LiveViewStatus>("remote_get_live_view_status"),
+        invoke<SupabaseRelayStatus>("remote_get_supabase_status"),
       ]);
       setStatus(s);
       setDevices(d);
       setAudit(a);
       setAllowlist(al);
       setLiveView(lv);
+      setSupaStatus(sr);
     } catch (e: any) {
       toast.error(`Failed to load Remote status: ${e}`);
     }
@@ -163,6 +176,37 @@ export default function RemoteSettings() {
     if (!pairing) return;
     await navigator.clipboard.writeText(JSON.stringify(pairing));
     toast.success("Pairing payload copied");
+  };
+
+  const connectSupabaseRelay = async () => {
+    try {
+      const { data, error } = await supabase.auth.getSession();
+      if (error || !data.session) {
+        toast.error("Sign in to your Vertex Supabase account first.");
+        return;
+      }
+      const next = await invoke<SupabaseRelayStatus>("remote_configure_supabase", {
+        url: supabaseUrl,
+        anonKey: supabaseAnonKey,
+        ownerUid: data.session.user.id,
+        refreshToken: data.session.refresh_token,
+        accessToken: data.session.access_token,
+      });
+      setSupaStatus(next);
+      toast.success("Supabase relay configured (refresh token encrypted via DPAPI)");
+    } catch (e: any) {
+      toast.error(`Supabase relay error: ${e}`);
+    }
+  };
+
+  const disconnectSupabaseRelay = async () => {
+    try {
+      const next = await invoke<SupabaseRelayStatus>("remote_clear_supabase");
+      setSupaStatus(next);
+      toast.info("Supabase relay disconnected and token cleared");
+    } catch (e: any) {
+      toast.error(String(e));
+    }
   };
 
   const candidates = libraryEntries.filter(
@@ -340,6 +384,49 @@ export default function RemoteSettings() {
             ))}
           </div>
         )}
+      </section>
+
+      <section>
+        <SectionHeading title="Supabase Remote Relay (Away-from-Home)" />
+        <div className="mt-4 p-6 rounded-2xl bg-black/20 border border-white/5 flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <h4 className="font-bold text-white flex items-center gap-2">
+                <Cloud className="w-4 h-4" /> Private Broadcast Channel
+              </h4>
+              <p className="text-white/50 text-xs mt-1">
+                Runs inside Rust even when this window is closed to tray. Refresh token is stored DPAPI-encrypted; every command signature is verified locally on the PC.
+              </p>
+            </div>
+            {supaStatus?.configured ? (
+              <button
+                onClick={disconnectSupabaseRelay}
+                className="px-4 py-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-400 text-xs font-bold shrink-0"
+              >
+                Disconnect
+              </button>
+            ) : (
+              <button
+                onClick={connectSupabaseRelay}
+                className="px-4 py-2 rounded-xl bg-white text-black text-xs font-bold hover:bg-white/90 shrink-0"
+              >
+                Use Current Login
+              </button>
+            )}
+          </div>
+          {supaStatus && (
+            <div className="text-xs font-mono text-white/60 flex flex-col gap-1 pt-2 border-t border-white/5">
+              <div>
+                State:{" "}
+                <span className={supaStatus.connected ? "text-green-400" : supaStatus.configured ? "text-yellow-400" : "text-white/50"}>
+                  {supaStatus.connected ? "Connected" : supaStatus.running ? "Connecting…" : supaStatus.configured ? "Configured (enable Remote)" : "Not configured"}
+                </span>
+              </div>
+              {supaStatus.topic && <div className="truncate">Topic: <span className="text-white">{supaStatus.topic}</span></div>}
+              {supaStatus.lastError && <div className="text-red-400">Error: {supaStatus.lastError}</div>}
+            </div>
+          )}
+        </div>
       </section>
 
       <section>

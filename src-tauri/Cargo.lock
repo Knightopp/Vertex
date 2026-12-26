@@ -6938,6 +6938,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "uuid 1.23.4",
+ "webpki-roots",
  "windows 0.58.0",
 ]
 

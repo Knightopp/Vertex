@@ -8,6 +8,7 @@ pub mod protocol;
 pub mod server_tls;
 pub mod stats;
 pub mod store;
+pub mod supabase_relay;
 
 pub use engine::{now_ms, CommandEngine};
 pub use live_view::{detect_live_view_status, LiveViewStatus};
@@ -17,6 +18,11 @@ pub use protocol::{
 };
 pub use server_tls::{start_lan_server, TlsServerHandle, DEFAULT_LAN_PORT};
 pub use store::{AllowlistedApp, AuditLogEntry, PairedDevice, RemoteStore};
+pub use supabase_relay::{
+    clear_config as clear_supabase_config, load_config as load_supabase_config,
+    save_config as save_supabase_config, start_supabase_relay, SupabaseRelayConfig,
+    SupabaseRelayHandle, SupabaseRelayStatus,
+};
 
 #[cfg(test)]
 mod tests {
@@ -429,5 +435,30 @@ mod tests {
             String::from_utf8(ack_bytes).unwrap(),
             format!("v1|ack|cmd-1|1|pc-1|2000|true||{expected_ack_hash}")
         );
+    }
+
+    #[test]
+    fn supabase_relay_config_roundtrip_and_clear() {
+        let engine = CommandEngine::open_in_memory("TestPC".into()).unwrap();
+        assert!(load_supabase_config(&engine).is_none());
+
+        let cfg = SupabaseRelayConfig {
+            url: "https://example.supabase.co".into(),
+            anon_key: "anon-public-key".into(),
+            owner_uid: "user-123".into(),
+        };
+        save_supabase_config(&engine, &cfg, "refresh-secret-token").unwrap();
+
+        let (loaded, rt) = load_supabase_config(&engine).unwrap();
+        assert_eq!(loaded.url, cfg.url);
+        assert_eq!(loaded.owner_uid, "user-123");
+        assert_eq!(rt, "refresh-secret-token");
+        assert_eq!(
+            supabase_relay::topic_for(&loaded.owner_uid, &engine.pc_id),
+            format!("remote:pc:user-123:{}", engine.pc_id)
+        );
+
+        clear_supabase_config(&engine).unwrap();
+        assert!(load_supabase_config(&engine).is_none());
     }
 }

@@ -15,8 +15,8 @@ import androidx.glance.appwidget.provideContent
 import androidx.glance.appwidget.updateAll
 import androidx.glance.layout.*
 import androidx.glance.text.Text
-import com.vertex.remote.core.LanClient
 import com.vertex.remote.core.RemoteConfigStore
+import com.vertex.remote.core.RemoteRouter
 import org.json.JSONObject
 
 class VertexWidgetReceiver : GlanceAppWidgetReceiver() {
@@ -67,7 +67,7 @@ private fun WidgetBody(pcName: String, status: String, ageText: String, stats: S
 class RefreshStatsAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
         val cfg = RemoteConfigStore(context)
-        val res = LanClient.sendCommand(cfg, "get_stats")
+        val (res, route) = RemoteRouter.sendCommand(cfg, "get_stats")
         cfg.lastUpdatedMs = System.currentTimeMillis()
         if (res.ok && res.verifiedPcSignature) {
             val summary = try {
@@ -80,12 +80,12 @@ class RefreshStatsAction : ActionCallback {
             } catch (_: Exception) {
                 "Stats received"
             }
-            cfg.lastStatus = "Online (LAN)"
+            cfg.lastStatus = "Online (${route.uppercase()})"
             cfg.lastStatsSummary = summary
-            cfg.appendLog("OK get_stats (widget)")
+            cfg.appendLog("OK get_stats [$route] (widget)")
         } else {
             cfg.lastStatus = res.errorCode ?: "Offline"
-            cfg.appendLog("ERR get_stats: ${res.errorCode}")
+            cfg.appendLog("ERR get_stats [$route]: ${res.errorCode}")
         }
         VertexWidget().updateAll(context)
     }
@@ -94,14 +94,14 @@ class RefreshStatsAction : ActionCallback {
 class LockPcAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
         val cfg = RemoteConfigStore(context)
-        val res = LanClient.sendCommand(cfg, "lock")
+        val (res, route) = RemoteRouter.sendCommand(cfg, "lock")
         cfg.lastUpdatedMs = System.currentTimeMillis()
         if (res.ok && res.verifiedPcSignature) {
-            cfg.lastStatus = "Locked (LAN)"
-            cfg.appendLog("OK lock (widget)")
+            cfg.lastStatus = "Locked (${route.uppercase()})"
+            cfg.appendLog("OK lock [$route] (widget)")
         } else {
             cfg.lastStatus = res.errorCode ?: "Offline"
-            cfg.appendLog("ERR lock: ${res.errorCode}")
+            cfg.appendLog("ERR lock [$route]: ${res.errorCode}")
         }
         VertexWidget().updateAll(context)
     }
