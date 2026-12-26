@@ -135,6 +135,17 @@ export default function RemoteSettings() {
     refresh();
   }, [refresh]);
 
+  // Poll Supabase relay status briefly while connecting so the badge flips from "Connecting…" to "Connected"
+  useEffect(() => {
+    if (!supaStatus?.running || supaStatus.connected) return;
+    const t = setInterval(() => {
+      invoke<SupabaseRelayStatus>("remote_get_supabase_status")
+        .then(setSupaStatus)
+        .catch(() => {});
+    }, 1500);
+    return () => clearInterval(t);
+  }, [supaStatus?.running, supaStatus?.connected]);
+
   // Poll pending approvals only while a 6-digit PIN session is actively open
   useEffect(() => {
     if (!pinSession) return;

@@ -432,7 +432,8 @@ async fn run_realtime_session(
                         s.connected = true;
                         s.last_error = None;
                     } else {
-                        return SessionOutcome::Disconnected(Some(format!("channel join {status}")));
+                        let reason = val["payload"]["response"].to_string();
+                        return SessionOutcome::Disconnected(Some(format!("channel join {status}: {reason}")));
                     }
                     continue;
                 }
