@@ -22,4 +22,22 @@ class ProtocolTest {
             String(bytes, Charsets.UTF_8),
         )
     }
+
+    @Test
+    fun canonicalAckBytesMatchRustFormat() {
+        val bytes = Protocol.ackSigningBytes(
+            cmdId = "cmd-1",
+            protocolVersion = 1,
+            pcId = "pc-1",
+            issuedAtMs = 2000L,
+            ok = true,
+            errorCode = null,
+            dataJson = """{"ok":true}""",
+        )
+        val expectedHash = Protocol.sha256Hex("""{"ok":true}""".toByteArray(Charsets.UTF_8))
+        assertEquals(
+            "v1|ack|cmd-1|1|pc-1|2000|true||$expectedHash",
+            String(bytes, Charsets.UTF_8),
+        )
+    }
 }

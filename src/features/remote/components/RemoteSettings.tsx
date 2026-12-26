@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { motion } from "framer-motion";
-import { Shield, Smartphone, RefreshCw, Trash2, CheckCircle2, Copy } from "lucide-react";
+import { Shield, Smartphone, RefreshCw, Trash2, CheckCircle2, Copy, Monitor, AlertTriangle } from "lucide-react";
 import SectionHeading from "@/components/common/SectionHeading";
 import { cn } from "@/lib/utils";
 import { useLibraryStore } from "@/stores/library-store";
@@ -51,11 +51,22 @@ interface AllowlistedApp {
   app_id: string;
   title: string;
   executable_path: string;
+  sha256: string | null;
   approved_at_ms: number;
+}
+
+interface LiveViewStatus {
+  sunshineInstalled: boolean;
+  sunshinePath: string | null;
+  tailscaleInstalled: boolean;
+  tailscalePath: string | null;
+  securityNotice: string;
+  guidance: string;
 }
 
 export default function RemoteSettings() {
   const [status, setStatus] = useState<RemoteStatus | null>(null);
+  const [liveView, setLiveView] = useState<LiveViewStatus | null>(null);
   const [pairing, setPairing] = useState<PairingPayload | null>(null);
   const [devices, setDevices] = useState<PairedDevice[]>([]);
   const [audit, setAudit] = useState<AuditLogEntry[]>([]);
@@ -66,16 +77,18 @@ export default function RemoteSettings() {
 
   const refresh = useCallback(async () => {
     try {
-      const [s, d, a, al] = await Promise.all([
+      const [s, d, a, al, lv] = await Promise.all([
         invoke<RemoteStatus>("remote_get_status"),
         invoke<PairedDevice[]>("remote_list_devices"),
         invoke<AuditLogEntry[]>("remote_list_audit", { limit: 30 }),
         invoke<AllowlistedApp[]>("remote_list_allowlist"),
+        invoke<LiveViewStatus>("remote_get_live_view_status"),
       ]);
       setStatus(s);
       setDevices(d);
       setAudit(a);
       setAllowlist(al);
+      setLiveView(lv);
     } catch (e: any) {
       toast.error(`Failed to load Remote status: ${e}`);
     }
@@ -298,6 +311,11 @@ export default function RemoteSettings() {
                     <CheckCircle2 className="w-4 h-4 text-green-400 shrink-0" /> {app.title}
                   </div>
                   <div className="text-[11px] text-white/40 font-mono truncate">{app.executable_path}</div>
+                  {app.sha256 && (
+                    <div className="text-[10px] text-green-400/70 font-mono truncate">
+                      SHA-256 pinned: {app.sha256.slice(0, 16)}…
+                    </div>
+                  )}
                 </div>
                 <button
                   onClick={() => removeApprovedApp(app.app_id)}
@@ -322,6 +340,39 @@ export default function RemoteSettings() {
             ))}
           </div>
         )}
+      </section>
+
+      <section>
+        <SectionHeading title="Live View (Sunshine + Moonlight)" />
+        <div className="mt-4 p-6 rounded-2xl bg-black/20 border border-white/5 flex flex-col gap-3">
+          {liveView ? (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs font-mono">
+                <div className="flex items-center gap-2">
+                  <Monitor className="w-4 h-4 text-white/60" />
+                  <span>Sunshine:</span>
+                  <span className={liveView.sunshineInstalled ? "text-green-400" : "text-yellow-400"}>
+                    {liveView.sunshineInstalled ? "Installed" : "Not detected"}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Shield className="w-4 h-4 text-white/60" />
+                  <span>Tailscale:</span>
+                  <span className={liveView.tailscaleInstalled ? "text-green-400" : "text-yellow-400"}>
+                    {liveView.tailscaleInstalled ? "Installed" : "Not detected"}
+                  </span>
+                </div>
+              </div>
+              <p className="text-sm text-white/70">{liveView.guidance}</p>
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-200 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{liveView.securityNotice}</span>
+              </div>
+            </>
+          ) : (
+            <p className="text-sm text-white/40">Checking Sunshine & Tailscale status…</p>
+          )}
+        </div>
       </section>
 
       <section>

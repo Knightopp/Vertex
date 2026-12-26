@@ -197,12 +197,37 @@ pub fn send_media_key(key: MediaKeyAction) -> Result<(), String> {
     }
 }
 
+/// Computes the lowercase hex SHA-256 of a file using streaming reads (low RAM overhead).
+pub fn file_sha256_hex(path: &std::path::Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path).map_err(|e| format!("open file for hash: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| format!("read file for hash: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
 /// Launches ONLY an app approved inside Rust's own allowlist table.
+/// Verifies existence and optional pinned SHA-256 hash before launching.
 /// Never accepts executable paths or arguments from the remote payload.
 pub fn launch_allowlisted_app(app: &AllowlistedApp) -> Result<(), String> {
     let path = std::path::Path::new(&app.executable_path);
     if !path.exists() {
         return Err("Allowlisted executable no longer exists on disk".to_string());
+    }
+    if let Some(expected_hash) = app.sha256.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let actual = file_sha256_hex(path)?;
+        if !actual.eq_ignore_ascii_case(expected_hash) {
+            return Err("Allowlisted executable SHA-256 mismatch (file changed since approval)".to_string());
+        }
     }
     #[cfg(target_os = "windows")]
     {

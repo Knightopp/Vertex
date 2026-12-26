@@ -275,14 +275,14 @@ impl CommandEngine {
             return self.reject(cmd, transport, ts, "expired", "Command has expired");
         }
 
-        // 3. Lookup paired device & check revocation
-        let device = {
+        // 3. Lookup paired device & check revocation (drop store lock before calling reject!)
+        let device_opt = {
             let store = self.store.lock().unwrap();
             let _ = store.prune_expired_commands(ts - MAX_CLOCK_SKEW_MS);
-            match store.get_device(&cmd.device_id) {
-                Ok(Some(d)) => d,
-                _ => return self.reject(cmd, transport, ts, "unknown_device", "Device is not paired"),
-            }
+            store.get_device(&cmd.device_id).ok().flatten()
+        };
+        let Some(device) = device_opt else {
+            return self.reject(cmd, transport, ts, "unknown_device", "Device is not paired");
         };
         if device.revoked_at_ms.is_some() {
             return self.reject(cmd, transport, ts, "device_revoked", "Device has been revoked");

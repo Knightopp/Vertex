@@ -129,16 +129,22 @@ pub fn remote_approve_app(
     app_id: String,
     title: String,
     executable_path: String,
+    pin_sha256: Option<bool>,
 ) -> Result<(), String> {
     let path = std::path::Path::new(&executable_path);
     if !path.exists() {
         return Err("Executable path does not exist on this PC.".to_string());
     }
+    let sha256 = if pin_sha256.unwrap_or(true) {
+        Some(vertex_remote::executors::file_sha256_hex(path)?)
+    } else {
+        None
+    };
     state.engine.approve_app(AllowlistedApp {
         app_id,
         title,
         executable_path,
-        sha256: None,
+        sha256,
         approved_at_ms: now_ms(),
     })
 }

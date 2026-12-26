@@ -272,4 +272,162 @@ mod tests {
         assert!(status.security_notice.contains("full control"));
         assert!(!status.guidance.is_empty());
     }
+
+    #[test]
+    fn rate_limit_blocks_command_flood() {
+        let engine = CommandEngine::open_in_memory("TestPC".into()).unwrap();
+        let phone_key = generate_p256_keypair();
+        let phone_pub = export_public_key_spki_b64(phone_key.verifying_key()).unwrap();
+        let qr = engine.create_pairing_payload("127.0.0.1:18443", "fp");
+        assert!(engine
+            .complete_pairing(&PairRequest {
+                secret: qr.secret,
+                device_id: "phone-1".into(),
+                device_name: "Phone".into(),
+                device_pubkey_spki_b64: phone_pub,
+            })
+            .ok);
+
+        let ts = now_ms();
+        // RATE_LIMIT_MAX_CMDS is 20 per 10s window
+        for i in 0..20 {
+            let cmd = make_signed_cmd(
+                &phone_key,
+                "phone-1",
+                &format!("flood-{i}"),
+                RemoteAction::Ping,
+                ts,
+                ts + 15_000,
+                "{}",
+            );
+            assert!(engine.handle_command(&cmd, "lan").ok, "cmd {i} should pass");
+        }
+        let over = make_signed_cmd(
+            &phone_key,
+            "phone-1",
+            "flood-20",
+            RemoteAction::Ping,
+            ts,
+            ts + 15_000,
+            "{}",
+        );
+        let ack = engine.handle_command(&over, "lan");
+        assert!(!ack.ok);
+        assert_eq!(ack.error_code.as_deref(), Some("rate_limited"));
+    }
+
+    #[test]
+    fn permission_checks_and_protocol_version_enforced() {
+        let engine = CommandEngine::open_in_memory("TestPC".into()).unwrap();
+        let phone_key = generate_p256_keypair();
+        let phone_pub = export_public_key_spki_b64(phone_key.verifying_key()).unwrap();
+
+        let ts = now_ms();
+        // Directly insert a restricted device (stats only, no power/media/launch)
+        engine
+            .store
+            .lock()
+            .unwrap()
+            .upsert_device(&PairedDevice {
+                device_id: "restricted".into(),
+                device_name: "Restricted".into(),
+                pubkey_spki_b64: phone_pub,
+                permissions: DevicePermissions {
+                    allow_stats: true,
+                    allow_power: false,
+                    allow_media: false,
+                    allow_launch: false,
+                },
+                paired_at_ms: ts,
+                last_seen_ms: None,
+                revoked_at_ms: None,
+            })
+            .unwrap();
+
+        // Unknown device rejected
+        let unknown = make_signed_cmd(&phone_key, "nope", "u-1", RemoteAction::Ping, ts, ts + 10_000, "{}");
+        assert_eq!(engine.handle_command(&unknown, "lan").error_code.as_deref(), Some("unknown_device"));
+
+        // Bad protocol version rejected
+        let mut bad_ver = make_signed_cmd(&phone_key, "restricted", "v-1", RemoteAction::Ping, ts, ts + 10_000, "{}");
+        bad_ver.protocol_version = 99;
+        assert_eq!(engine.handle_command(&bad_ver, "lan").error_code.as_deref(), Some("bad_protocol_version"));
+
+        // Power, media, and launch denied
+        let lock_cmd = make_signed_cmd(&phone_key, "restricted", "p-1", RemoteAction::Lock, ts, ts + 10_000, "{}");
+        assert_eq!(engine.handle_command(&lock_cmd, "lan").error_code.as_deref(), Some("permission_denied"));
+
+        let mute_cmd = make_signed_cmd(&phone_key, "restricted", "m-1", RemoteAction::ToggleMute, ts, ts + 10_000, "{}");
+        assert_eq!(engine.handle_command(&mute_cmd, "lan").error_code.as_deref(), Some("permission_denied"));
+
+        let launch_cmd = make_signed_cmd(
+            &phone_key,
+            "restricted",
+            "l-1",
+            RemoteAction::LaunchApp,
+            ts,
+            ts + 10_000,
+            r#"{"app_id":"abc"}"#,
+        );
+        assert_eq!(engine.handle_command(&launch_cmd, "lan").error_code.as_deref(), Some("permission_denied"));
+    }
+
+    #[test]
+    fn allowlisted_app_rejects_sha256_mismatch_and_missing_file() {
+        let missing = AllowlistedApp {
+            app_id: "m1".into(),
+            title: "Missing".into(),
+            executable_path: r"C:\definitely_missing_vertex_test_binary.exe".into(),
+            sha256: None,
+            approved_at_ms: now_ms(),
+        };
+        assert!(executors::launch_allowlisted_app(&missing)
+            .unwrap_err()
+            .contains("no longer exists"));
+
+        let temp_file = std::env::temp_dir().join(format!("vr_hash_test_{}.bin", uuid::Uuid::new_v4()));
+        std::fs::write(&temp_file, b"trusted-content").unwrap();
+        let actual_hash = executors::file_sha256_hex(&temp_file).unwrap();
+        assert_eq!(actual_hash.len(), 64);
+
+        // Tamper the file after approval
+        std::fs::write(&temp_file, b"tampered-content").unwrap();
+        let tampered = AllowlistedApp {
+            app_id: "t1".into(),
+            title: "Tampered".into(),
+            executable_path: temp_file.to_string_lossy().to_string(),
+            sha256: Some(actual_hash),
+            approved_at_ms: now_ms(),
+        };
+        let err = executors::launch_allowlisted_app(&tampered).unwrap_err();
+        assert!(err.contains("SHA-256 mismatch"));
+        let _ = std::fs::remove_file(&temp_file);
+    }
+
+    #[test]
+    fn canonical_signing_vectors_match_kotlin_protocol_test() {
+        let cmd = CommandEnvelope {
+            cmd_id: "cmd-1".into(),
+            protocol_version: 1,
+            device_id: "phone-1".into(),
+            issued_at_ms: 1000,
+            expires_at_ms: 16000,
+            action: RemoteAction::Lock,
+            payload_json: "{}".into(),
+            signature: String::new(),
+        };
+        let cmd_bytes = command_signing_bytes(&cmd);
+        let expected_hash = protocol::sha256_hex(b"{}");
+        assert_eq!(
+            String::from_utf8(cmd_bytes).unwrap(),
+            format!("v1|cmd|cmd-1|1|phone-1|1000|16000|lock|{expected_hash}")
+        );
+
+        let ack_bytes = ack_signing_bytes("cmd-1", 1, "pc-1", 2000, true, None, r#"{"ok":true}"#);
+        let expected_ack_hash = protocol::sha256_hex(br#"{"ok":true}"#);
+        assert_eq!(
+            String::from_utf8(ack_bytes).unwrap(),
+            format!("v1|ack|cmd-1|1|pc-1|2000|true||{expected_ack_hash}")
+        );
+    }
 }

@@ -92,12 +92,17 @@ pub fn start_lan_server(
     port: u16,
 ) -> Result<TlsServerHandle, String> {
     let (cert_der, key_der, tls_cert_sha256) = load_or_create_tls_cert(&engine)?;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Use `ring` explicitly to avoid requiring cmake/nasm for aws-lc-sys on Windows.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let _ = rustls::crypto::CryptoProvider::install_default((*provider).clone());
 
     let cert_chain = vec![CertificateDer::from(cert_der)];
     let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der));
 
-    let tls_config = ServerConfig::builder()
+    let tls_config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("TLS protocol version error: {e}"))?
         .with_no_client_auth()
         .with_single_cert(cert_chain, private_key)
         .map_err(|e| format!("TLS config error: {e}"))?;
