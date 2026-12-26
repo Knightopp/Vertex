@@ -57,8 +57,9 @@ private fun WidgetBody(pcName: String, status: String, ageText: String, stats: S
         Text("Updated: $ageText")
         Text(stats)
         Spacer(GlanceModifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row {
             Button(text = "Refresh", onClick = actionRunCallback<RefreshStatsAction>())
+            Spacer(GlanceModifier.width(8.dp))
             Button(text = "Lock", onClick = actionRunCallback<LockPcAction>())
         }
     }
