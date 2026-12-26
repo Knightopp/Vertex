@@ -438,6 +438,48 @@ async fn run_realtime_session(
                 }
 
                 if val.get("event").and_then(|e| e.as_str()) == Some("broadcast")
+                    && val["payload"]["event"].as_str() == Some("pair_pin")
+                {
+                    let req = &val["payload"]["payload"];
+                    let pin = req["pin"].as_str().unwrap_or("");
+                    let device_id = req["device_id"].as_str().unwrap_or("");
+                    let device_name = req["device_name"].as_str().unwrap_or("Vertex Phone");
+                    let device_pubkey = req["device_pubkey_spki_b64"].as_str().unwrap_or("");
+                    let cert_fp = req["tls_cert_sha256"].as_str().unwrap_or("");
+                    let reply_payload = match engine.submit_pin_pairing(
+                        cert_fp,
+                        pin,
+                        device_id,
+                        device_name,
+                        device_pubkey,
+                        "supabase",
+                    ) {
+                        Ok(pending) => serde_json::json!({
+                            "device_id": pending.device_id,
+                            "status": "pending_approval",
+                            "sas_code": pending.sas_code,
+                        }),
+                        Err(err) => serde_json::json!({
+                            "device_id": device_id,
+                            "status": "rejected",
+                            "error": err,
+                        }),
+                    };
+                    let reply = serde_json::json!({
+                        "topic": rt_topic,
+                        "event": "broadcast",
+                        "payload": {
+                            "type": "broadcast",
+                            "event": "pair_status",
+                            "payload": reply_payload,
+                        },
+                        "ref": next_ref(),
+                    });
+                    let _ = ws.send(Message::Text(reply.to_string().into())).await;
+                    continue;
+                }
+
+                if val.get("event").and_then(|e| e.as_str()) == Some("broadcast")
                     && val["payload"]["event"].as_str() == Some("cmd")
                 {
                     let cmd_val = val["payload"]["payload"].clone();

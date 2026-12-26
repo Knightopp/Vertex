@@ -3,8 +3,9 @@ use tauri::{Manager, State};
 use vertex_remote::{
     clear_supabase_config, detect_live_view_status, load_supabase_config, now_ms,
     save_supabase_config, start_lan_server, start_supabase_relay, AllowlistedApp, AuditLogEntry,
-    CommandEngine, LiveViewStatus, PairedDevice, PairingPayload, SupabaseRelayConfig,
-    SupabaseRelayHandle, SupabaseRelayStatus, TlsServerHandle, DEFAULT_LAN_PORT,
+    CommandEngine, LiveViewStatus, PairedDevice, PairingPayload, PendingPairingRequest,
+    ShortCodePairingSession, SupabaseRelayConfig, SupabaseRelayHandle, SupabaseRelayStatus,
+    TlsServerHandle, DEFAULT_LAN_PORT,
 };
 
 pub struct RemoteState {
@@ -55,6 +56,7 @@ pub struct RemoteStatus {
     pub enabled: bool,
     pub running: bool,
     pub pc_id: String,
+    pub pc_code: String,
     pub pc_name: String,
     pub lan_addr: Option<String>,
     pub tls_cert_sha256: Option<String>,
@@ -68,6 +70,7 @@ pub fn remote_get_status(state: State<'_, RemoteState>) -> RemoteStatus {
         enabled: state.engine.is_enabled(),
         running: guard.is_some(),
         pc_id: state.engine.pc_id.clone(),
+        pc_code: state.engine.pc_code.clone(),
         pc_name: state.engine.pc_name.clone(),
         lan_addr: guard.as_ref().map(|h| h.lan_addr.clone()),
         tls_cert_sha256: guard.as_ref().map(|h| h.tls_cert_sha256.clone()),
@@ -107,6 +110,7 @@ pub fn remote_set_enabled(state: State<'_, RemoteState>, enabled: bool) -> Resul
         enabled: state.engine.is_enabled(),
         running: guard.is_some(),
         pc_id: state.engine.pc_id.clone(),
+        pc_code: state.engine.pc_code.clone(),
         pc_name: state.engine.pc_name.clone(),
         lan_addr: guard.as_ref().map(|h| h.lan_addr.clone()),
         tls_cert_sha256: guard.as_ref().map(|h| h.tls_cert_sha256.clone()),
@@ -251,4 +255,32 @@ pub fn remote_clear_supabase(state: State<'_, RemoteState>) -> Result<SupabaseRe
         topic: None,
         last_error: None,
     })
+}
+
+#[tauri::command]
+pub fn remote_create_pin_pairing(state: State<'_, RemoteState>) -> ShortCodePairingSession {
+    state.engine.create_pin_pairing()
+}
+
+#[tauri::command]
+pub fn remote_get_pin_pairing(state: State<'_, RemoteState>) -> Option<ShortCodePairingSession> {
+    state.engine.active_pin_pairing()
+}
+
+#[tauri::command]
+pub fn remote_list_pending_pairings(state: State<'_, RemoteState>) -> Vec<PendingPairingRequest> {
+    state.engine.list_pending_pairings()
+}
+
+#[tauri::command]
+pub fn remote_approve_pending_pairing(
+    state: State<'_, RemoteState>,
+    device_id: String,
+) -> Result<PairedDevice, String> {
+    state.engine.approve_pending_pairing(&device_id)
+}
+
+#[tauri::command]
+pub fn remote_reject_pending_pairing(state: State<'_, RemoteState>, device_id: String) -> bool {
+    state.engine.reject_pending_pairing(&device_id)
 }

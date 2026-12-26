@@ -2,7 +2,20 @@ import { useEffect, useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { motion } from "framer-motion";
-import { Shield, Smartphone, RefreshCw, Trash2, CheckCircle2, Copy, Monitor, AlertTriangle, Cloud } from "lucide-react";
+import {
+  Shield,
+  Smartphone,
+  RefreshCw,
+  Trash2,
+  CheckCircle2,
+  Copy,
+  Monitor,
+  AlertTriangle,
+  Cloud,
+  KeyRound,
+  Check,
+  X,
+} from "lucide-react";
 import SectionHeading from "@/components/common/SectionHeading";
 import { cn } from "@/lib/utils";
 import { useLibraryStore } from "@/stores/library-store";
@@ -12,21 +25,27 @@ interface RemoteStatus {
   enabled: boolean;
   running: boolean;
   pcId: string;
+  pcCode: string;
   pcName: string;
   lanAddr: string | null;
   tlsCertSha256: string | null;
   pcSigningPubkeySpkiB64: string;
 }
 
-interface PairingPayload {
-  protocol_version: number;
-  pc_id: string;
-  pc_name: string;
-  lan_addr: string;
-  tls_cert_sha256: string;
-  pc_signing_pubkey_spki_b64: string;
-  secret: string;
-  expires_at_ms: number;
+interface PinSession {
+  pcCode: string;
+  pin: string;
+  expiresAtMs: number;
+  attemptsLeft: number;
+}
+
+interface PendingPairing {
+  deviceId: string;
+  deviceName: string;
+  devicePubkeySpkiB64: string;
+  sasCode: string;
+  transport: string;
+  requestedAtMs: number;
 }
 
 interface PairedDevice {
@@ -76,9 +95,10 @@ interface SupabaseRelayStatus {
 
 export default function RemoteSettings() {
   const [status, setStatus] = useState<RemoteStatus | null>(null);
+  const [pinSession, setPinSession] = useState<PinSession | null>(null);
+  const [pending, setPending] = useState<PendingPairing[]>([]);
   const [liveView, setLiveView] = useState<LiveViewStatus | null>(null);
   const [supaStatus, setSupaStatus] = useState<SupabaseRelayStatus | null>(null);
-  const [pairing, setPairing] = useState<PairingPayload | null>(null);
   const [devices, setDevices] = useState<PairedDevice[]>([]);
   const [audit, setAudit] = useState<AuditLogEntry[]>([]);
   const [allowlist, setAllowlist] = useState<AllowlistedApp[]>([]);
@@ -88,13 +108,15 @@ export default function RemoteSettings() {
 
   const refresh = useCallback(async () => {
     try {
-      const [s, d, a, al, lv, sr] = await Promise.all([
+      const [s, d, a, al, lv, sr, ps, pp] = await Promise.all([
         invoke<RemoteStatus>("remote_get_status"),
         invoke<PairedDevice[]>("remote_list_devices"),
         invoke<AuditLogEntry[]>("remote_list_audit", { limit: 30 }),
         invoke<AllowlistedApp[]>("remote_list_allowlist"),
         invoke<LiveViewStatus>("remote_get_live_view_status"),
         invoke<SupabaseRelayStatus>("remote_get_supabase_status"),
+        invoke<PinSession | null>("remote_get_pin_pairing"),
+        invoke<PendingPairing[]>("remote_list_pending_pairings"),
       ]);
       setStatus(s);
       setDevices(d);
@@ -102,6 +124,8 @@ export default function RemoteSettings() {
       setAllowlist(al);
       setLiveView(lv);
       setSupaStatus(sr);
+      setPinSession(ps);
+      setPending(pp);
     } catch (e: any) {
       toast.error(`Failed to load Remote status: ${e}`);
     }
@@ -111,6 +135,33 @@ export default function RemoteSettings() {
     refresh();
   }, [refresh]);
 
+  // Poll pending approvals only while a 6-digit PIN session is actively open
+  useEffect(() => {
+    if (!pinSession) return;
+    const t = setInterval(() => {
+      invoke<PendingPairing[]>("remote_list_pending_pairings")
+        .then(setPending)
+        .catch(() => {});
+    }, 2000);
+    return () => clearInterval(t);
+  }, [pinSession]);
+
+  const publishPcToSupabase = async (s: RemoteStatus, ownerUid: string) => {
+    const { error } = await supabase.from("remote_pcs").upsert({
+      pc_code: s.pcCode,
+      owner_id: ownerUid,
+      pc_id: s.pcId,
+      pc_name: s.pcName,
+      pc_pubkey_spki_b64: s.pcSigningPubkeySpkiB64,
+      lan_addr: s.lanAddr,
+      tls_cert_sha256: s.tlsCertSha256,
+      updated_at: new Date().toISOString(),
+    });
+    if (error) {
+      toast.error(`Failed to publish PC code: ${error.message}`);
+    }
+  };
+
   const toggleEnabled = async () => {
     if (!status || busy) return;
     setBusy(true);
@@ -119,8 +170,12 @@ export default function RemoteSettings() {
         enabled: !status.enabled,
       });
       setStatus(next);
-      if (!next.enabled) setPairing(null);
-      toast.success(next.enabled ? "Vertex Remote enabled (LAN TLS active)" : "Vertex Remote disabled");
+      if (!next.enabled) {
+        setPinSession(null);
+        setPending([]);
+      }
+      toast.success(next.enabled ? "Vertex Remote enabled" : "Vertex Remote disabled");
+      refresh();
     } catch (e: any) {
       toast.error(`Toggle failed: ${e}`);
     } finally {
@@ -128,11 +183,32 @@ export default function RemoteSettings() {
     }
   };
 
-  const generatePairing = async () => {
+  const generatePin = async () => {
     try {
-      const payload = await invoke<PairingPayload>("remote_create_pairing");
-      setPairing(payload);
-      toast.success("Single-use pairing payload generated (expires in 2 min)");
+      const sess = await invoke<PinSession>("remote_create_pin_pairing");
+      setPinSession(sess);
+      setPending([]);
+      toast.success("6-digit Pairing PIN generated (expires in 5 min)");
+    } catch (e: any) {
+      toast.error(String(e));
+    }
+  };
+
+  const approvePending = async (deviceId: string) => {
+    try {
+      await invoke("remote_approve_pending_pairing", { deviceId });
+      toast.success("Device approved & permanently paired!");
+      refresh();
+    } catch (e: any) {
+      toast.error(String(e));
+    }
+  };
+
+  const rejectPending = async (deviceId: string) => {
+    try {
+      await invoke("remote_reject_pending_pairing", { deviceId });
+      toast.info("Pairing request rejected");
+      refresh();
     } catch (e: any) {
       toast.error(String(e));
     }
@@ -155,7 +231,7 @@ export default function RemoteSettings() {
         title,
         executablePath,
       });
-      toast.success(`Approved "${title}" for remote launch`);
+      toast.success(`Approved "${title}" for remote launch (SHA-256 pinned)`);
       refresh();
     } catch (e: any) {
       toast.error(String(e));
@@ -170,12 +246,6 @@ export default function RemoteSettings() {
     } catch (e: any) {
       toast.error(String(e));
     }
-  };
-
-  const copyPairingJson = async () => {
-    if (!pairing) return;
-    await navigator.clipboard.writeText(JSON.stringify(pairing));
-    toast.success("Pairing payload copied");
   };
 
   const connectSupabaseRelay = async () => {
@@ -193,7 +263,10 @@ export default function RemoteSettings() {
         accessToken: data.session.access_token,
       });
       setSupaStatus(next);
-      toast.success("Supabase relay configured (refresh token encrypted via DPAPI)");
+      if (status) {
+        await publishPcToSupabase(status, data.session.user.id);
+      }
+      toast.success("PC code published & Supabase relay connected!");
     } catch (e: any) {
       toast.error(`Supabase relay error: ${e}`);
     }
@@ -209,6 +282,11 @@ export default function RemoteSettings() {
     }
   };
 
+  const copyCode = async (value: string, label: string) => {
+    await navigator.clipboard.writeText(value);
+    toast.success(`${label} copied`);
+  };
+
   const candidates = libraryEntries.filter(
     (e) => e.executablePath && !allowlist.some((a) => a.app_id === e.id)
   );
@@ -220,15 +298,15 @@ export default function RemoteSettings() {
       className="flex flex-col gap-8"
     >
       <section>
-        <SectionHeading title="Vertex Remote (LAN Engine)" />
-        <div className="mt-4 p-6 rounded-2xl bg-black/20 border border-white/5 flex flex-col gap-4">
+        <SectionHeading title="Vertex Remote (This PC)" />
+        <div className="mt-4 p-6 rounded-2xl bg-black/20 border border-white/5 flex flex-col gap-5">
           <div className="flex items-center justify-between gap-4">
             <div>
               <h4 className="font-bold text-white text-lg flex items-center gap-2">
                 <Shield className="w-5 h-5" /> Enable Remote Control
               </h4>
               <p className="text-white/50 text-sm mt-1">
-                Disabled by default. Starts the pinned TLS WebSocket server on your local network with ECDSA P-256 mutual verification.
+                Disabled by default. Connects inside the actual Vertex app using your unique Device Code and ECDSA P-256 signatures.
               </p>
             </div>
             <button
@@ -252,48 +330,142 @@ export default function RemoteSettings() {
           </div>
 
           {status && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs font-mono text-white/60 pt-3 border-t border-white/5">
-              <div>LAN: <span className="text-white">{status.lanAddr ?? "stopped"}</span></div>
-              <div>PC ID: <span className="text-white">{status.pcId.slice(0, 12)}…</span></div>
-              <div className="md:col-span-2 truncate">
-                TLS SHA-256: <span className="text-white">{status.tlsCertSha256 ?? "—"}</span>
+            <div className="p-4 rounded-xl bg-black/40 border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="text-[11px] uppercase tracking-wider text-white/40 font-semibold">
+                  Your PC Device Code
+                </div>
+                <div className="text-2xl font-mono font-black tracking-widest text-white mt-0.5">
+                  {status.pcCode}
+                </div>
               </div>
+              <button
+                onClick={() => copyCode(status.pcCode, "Device Code")}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5" /> Copy Code
+              </button>
+            </div>
+          )}
+
+          {status && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs font-mono text-white/50">
+              <div>LAN: <span className="text-white">{status.lanAddr ?? "stopped"}</span></div>
+              <div>TLS SHA-256: <span className="text-white">{status.tlsCertSha256 ? `${status.tlsCertSha256.slice(0, 16)}…` : "—"}</span></div>
             </div>
           )}
         </div>
       </section>
 
       <section>
-        <SectionHeading title="Pair a Device" />
+        <SectionHeading title="Pair Your Phone (Short Code + PIN)" />
         <div className="mt-4 p-6 rounded-2xl bg-black/20 border border-white/5 flex flex-col gap-4">
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <p className="text-white/50 text-sm">
-              Generates a single-use pairing secret (valid 2 minutes) carrying LAN address, TLS cert fingerprint, and PC signing key.
+              In the <b>Vertex</b> mobile app, open <b>Remote</b> and type your Device Code above plus this one-time 6-digit PIN (valid 5 minutes, max 5 tries).
             </p>
             <button
-              onClick={generatePairing}
+              onClick={generatePin}
               disabled={!status?.running}
               className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white text-black font-bold text-sm hover:bg-white/90 disabled:opacity-40 shrink-0"
             >
-              <Smartphone className="w-4 h-4" /> New Pairing Payload
+              <KeyRound className="w-4 h-4" /> New 6-Digit PIN
             </button>
           </div>
-          {pairing && (
-            <div className="p-4 rounded-xl bg-black/40 border border-white/10 flex flex-col gap-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-mono text-green-400">
-                  Expires at {new Date(pairing.expires_at_ms).toLocaleTimeString()}
-                </span>
-                <button
-                  onClick={copyPairingJson}
-                  className="flex items-center gap-1 text-xs px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white"
-                >
-                  <Copy className="w-3 h-3" /> Copy JSON
-                </button>
+
+          {pinSession && (
+            <div className="p-5 rounded-xl bg-black/40 border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="text-[11px] uppercase tracking-wider text-green-400 font-semibold">
+                  Active One-Time Pairing PIN
+                </div>
+                <div className="text-3xl font-mono font-black tracking-[0.35em] text-white mt-1">
+                  {pinSession.pin}
+                </div>
               </div>
-              <pre className="text-[11px] font-mono text-white/70 overflow-x-auto whitespace-pre-wrap break-all">
-                {JSON.stringify(pairing, null, 2)}
-              </pre>
+              <div className="text-xs font-mono text-white/50 sm:text-right">
+                <div>Expires {new Date(pinSession.expiresAtMs).toLocaleTimeString()}</div>
+                <div>{pinSession.attemptsLeft} attempts left</div>
+              </div>
+            </div>
+          )}
+
+          {pending.length > 0 && (
+            <div className="flex flex-col gap-2 pt-2 border-t border-white/5">
+              <div className="text-xs font-bold text-amber-300">
+                Pending Device Approval — verify the 6-digit match code on your phone:
+              </div>
+              {pending.map((p) => (
+                <div
+                  key={p.deviceId}
+                  className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div>
+                    <div className="font-bold text-white flex items-center gap-2">
+                      <Smartphone className="w-4 h-4" /> {p.deviceName}
+                    </div>
+                    <div className="text-xs font-mono text-amber-200 mt-1">
+                      Match Code: <span className="text-lg font-black tracking-widest">{p.sasCode}</span>
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => approvePending(p.deviceId)}
+                      className="flex items-center gap-1 px-4 py-2 rounded-xl bg-green-500 text-black text-xs font-bold hover:bg-green-400"
+                    >
+                      <Check className="w-3.5 h-3.5" /> Approve
+                    </button>
+                    <button
+                      onClick={() => rejectPending(p.deviceId)}
+                      className="flex items-center gap-1 px-3 py-2 rounded-xl bg-white/10 text-white text-xs font-bold hover:bg-white/20"
+                    >
+                      <X className="w-3.5 h-3.5" /> Reject
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section>
+        <SectionHeading title="Supabase Remote Relay (Find PC by Code)" />
+        <div className="mt-4 p-6 rounded-2xl bg-black/20 border border-white/5 flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <h4 className="font-bold text-white flex items-center gap-2">
+                <Cloud className="w-4 h-4" /> Publish Device Code & Relay
+              </h4>
+              <p className="text-white/50 text-xs mt-1">
+                Registers <b>{status?.pcCode ?? "your PC code"}</b> under your Vertex account so your phone connects without an IP. Refresh token is DPAPI-encrypted; runs even when closed to tray.
+              </p>
+            </div>
+            {supaStatus?.configured ? (
+              <button
+                onClick={disconnectSupabaseRelay}
+                className="px-4 py-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-400 text-xs font-bold shrink-0"
+              >
+                Disconnect
+              </button>
+            ) : (
+              <button
+                onClick={connectSupabaseRelay}
+                className="px-4 py-2 rounded-xl bg-white text-black text-xs font-bold hover:bg-white/90 shrink-0"
+              >
+                Connect Account
+              </button>
+            )}
+          </div>
+          {supaStatus && (
+            <div className="text-xs font-mono text-white/60 flex flex-col gap-1 pt-2 border-t border-white/5">
+              <div>
+                State:{" "}
+                <span className={supaStatus.connected ? "text-green-400" : supaStatus.configured ? "text-yellow-400" : "text-white/50"}>
+                  {supaStatus.connected ? "Connected" : supaStatus.running ? "Connecting…" : supaStatus.configured ? "Configured (enable Remote)" : "Not configured"}
+                </span>
+              </div>
+              {supaStatus.lastError && <div className="text-red-400">Error: {supaStatus.lastError}</div>}
             </div>
           )}
         </div>
@@ -384,49 +556,6 @@ export default function RemoteSettings() {
             ))}
           </div>
         )}
-      </section>
-
-      <section>
-        <SectionHeading title="Supabase Remote Relay (Away-from-Home)" />
-        <div className="mt-4 p-6 rounded-2xl bg-black/20 border border-white/5 flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <h4 className="font-bold text-white flex items-center gap-2">
-                <Cloud className="w-4 h-4" /> Private Broadcast Channel
-              </h4>
-              <p className="text-white/50 text-xs mt-1">
-                Runs inside Rust even when this window is closed to tray. Refresh token is stored DPAPI-encrypted; every command signature is verified locally on the PC.
-              </p>
-            </div>
-            {supaStatus?.configured ? (
-              <button
-                onClick={disconnectSupabaseRelay}
-                className="px-4 py-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-400 text-xs font-bold shrink-0"
-              >
-                Disconnect
-              </button>
-            ) : (
-              <button
-                onClick={connectSupabaseRelay}
-                className="px-4 py-2 rounded-xl bg-white text-black text-xs font-bold hover:bg-white/90 shrink-0"
-              >
-                Use Current Login
-              </button>
-            )}
-          </div>
-          {supaStatus && (
-            <div className="text-xs font-mono text-white/60 flex flex-col gap-1 pt-2 border-t border-white/5">
-              <div>
-                State:{" "}
-                <span className={supaStatus.connected ? "text-green-400" : supaStatus.configured ? "text-yellow-400" : "text-white/50"}>
-                  {supaStatus.connected ? "Connected" : supaStatus.running ? "Connecting…" : supaStatus.configured ? "Configured (enable Remote)" : "Not configured"}
-                </span>
-              </div>
-              {supaStatus.topic && <div className="truncate">Topic: <span className="text-white">{supaStatus.topic}</span></div>}
-              {supaStatus.lastError && <div className="text-red-400">Error: {supaStatus.lastError}</div>}
-            </div>
-          )}
-        </div>
       </section>
 
       <section>

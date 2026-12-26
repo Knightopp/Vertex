@@ -12,6 +12,7 @@ pub mod supabase_relay;
 
 pub use engine::{now_ms, CommandEngine};
 pub use live_view::{detect_live_view_status, LiveViewStatus};
+pub use pairing::{PendingPairingRequest, ShortCodePairingSession};
 pub use protocol::{
     AckEnvelope, CommandEnvelope, DevicePermissions, PairRequest, PairResponse, PairingPayload,
     RemoteAction, StatsPayload, PROTOCOL_VERSION,
@@ -460,5 +461,56 @@ mod tests {
 
         clear_supabase_config(&engine).unwrap();
         assert!(load_supabase_config(&engine).is_none());
+    }
+
+    #[test]
+    fn short_code_pin_pairing_sas_lockout_and_approval() {
+        let engine = CommandEngine::open_in_memory("TestPC".into()).unwrap();
+        assert!(engine.pc_code.starts_with("VTX-"));
+        assert_eq!(engine.pc_code.len(), 13); // VTX-XXXX-XXXX
+
+        let phone_key = generate_p256_keypair();
+        let phone_pub = export_public_key_spki_b64(phone_key.verifying_key()).unwrap();
+        let sess = engine.create_pin_pairing();
+        assert_eq!(sess.pin.len(), 6);
+
+        // Wrong PIN fails and decrements attempts
+        assert_eq!(
+            engine
+                .submit_pin_pairing("certfp", "000000", "d1", "Phone", &phone_pub, "supabase")
+                .unwrap_err(),
+            "invalid_pairing_pin"
+        );
+
+        // Right PIN creates pending approval with deterministic 6-digit SAS code
+        let pending = engine
+            .submit_pin_pairing("certfp", &sess.pin, "d1", "Phone", &phone_pub, "supabase")
+            .unwrap();
+        assert_eq!(pending.sas_code.len(), 6);
+        assert_eq!(engine.list_pending_pairings().len(), 1);
+
+        // Approve on PC permanently pairs device & consumes PIN
+        let paired = engine.approve_pending_pairing("d1").unwrap();
+        assert_eq!(paired.device_id, "d1");
+        assert!(engine.active_pin_pairing().is_none());
+        assert!(engine.list_pending_pairings().is_empty());
+
+        // Lockout after 5 failed guesses
+        let _sess2 = engine.create_pin_pairing();
+        for _ in 0..4 {
+            assert_eq!(
+                engine
+                    .submit_pin_pairing("certfp", "999999", "d2", "Evil", &phone_pub, "lan")
+                    .unwrap_err(),
+                "invalid_pairing_pin"
+            );
+        }
+        assert_eq!(
+            engine
+                .submit_pin_pairing("certfp", "999999", "d2", "Evil", &phone_pub, "lan")
+                .unwrap_err(),
+            "pairing_pin_locked_out"
+        );
+        assert!(engine.active_pin_pairing().is_none());
     }
 }

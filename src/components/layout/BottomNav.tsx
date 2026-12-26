@@ -1,7 +1,7 @@
 import { NavLink } from "react-router-dom";
 import { cn } from "@/lib/utils";
 import { HomeIcon, StatsIcon, LibraryIcon } from "@/components/icons";
-import { Heart, Settings as SettingsIcon } from "lucide-react";
+import { Heart, Settings as SettingsIcon, Smartphone } from "lucide-react";
 import type { ReactNode } from "react";
 
 interface NavItem {
@@ -15,6 +15,7 @@ const navItems: NavItem[] = [
   { to: "/stats", label: "Stats", icon: <StatsIcon /> },
   { to: "/library", label: "Collections", icon: <LibraryIcon /> },
   { to: "/wishlist", label: "Wishlist", icon: <Heart className="w-5 h-5 text-current" /> },
+  { to: "/remote", label: "Remote", icon: <Smartphone className="w-5 h-5 text-current" /> },
   { to: "/settings", label: "Settings", icon: <SettingsIcon className="w-5 h-5 text-current" /> },
 ];
 

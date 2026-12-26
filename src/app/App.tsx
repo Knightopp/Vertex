@@ -12,6 +12,7 @@ import Discovery from "@/pages/Discovery";
 import Apps from "@/pages/Apps";
 import Collections from "@/pages/Collections";
 import Settings from "@/pages/Settings";
+import Remote from "@/pages/Remote";
 import Wishlist from "@/pages/Wishlist";
 import NotFound from "@/pages/NotFound";
 import OAuthRedirect from "@/pages/OAuthRedirect";
@@ -241,6 +242,7 @@ const AppContent = () => {
                 <Route path="/stats" element={<Stats />} />
                 <Route path="/wishlist" element={<Wishlist />} />
                 <Route path="/settings" element={<Settings />} />
+                <Route path="/remote" element={<Remote />} />
                 <Route path="/library" element={<Collections />} />
                 <Route path="/auth/redirect" element={<OAuthRedirect />} />
                 <Route path="/agent-overlay" element={<AgentOverlay />} />

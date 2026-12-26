@@ -4,7 +4,7 @@ use crate::crypto::{
 };
 use crate::dpapi;
 use crate::executors::{self, MediaKeyAction};
-use crate::pairing::PairingManager;
+use crate::pairing::{generate_pc_code, PairingManager, PendingPairingRequest, ShortCodePairingSession};
 use crate::protocol::{
     ack_signing_bytes, command_signing_bytes, AckEnvelope, CommandEnvelope, PairRequest,
     PairResponse, PairingPayload, RemoteAction, MAX_CLOCK_SKEW_MS, MAX_COMMAND_TTL_MS,
@@ -23,6 +23,7 @@ const RATE_LIMIT_WINDOW_MS: i64 = 10_000;
 const RATE_LIMIT_MAX_CMDS: usize = 20;
 
 const KV_PC_ID: &str = "pc_id";
+const KV_PC_CODE: &str = "pc_code";
 const KV_PC_SIGNING_KEY_DPAPI: &str = "pc_signing_key_dpapi";
 const KV_ENABLED: &str = "enabled";
 
@@ -30,9 +31,10 @@ pub fn now_ms() -> i64 {
     Utc::now().timestamp_millis()
 }
 
-/// Core shared command engine used identically by LAN TLS WebSocket and (Phase 3) Supabase Broadcast.
+/// Core shared command engine used identically by LAN TLS WebSocket and Supabase Broadcast.
 pub struct CommandEngine {
     pub pc_id: String,
+    pub pc_code: String,
     pub pc_name: String,
     signing_key: SigningKey,
     pub signing_pubkey_spki_b64: String,
@@ -66,6 +68,17 @@ impl CommandEngine {
             }
         };
 
+        let pc_code = match store.get_kv(KV_PC_CODE).map_err(|e| e.to_string())? {
+            Some(bytes) => String::from_utf8(bytes).map_err(|e| e.to_string())?,
+            None => {
+                let code = generate_pc_code();
+                store
+                    .set_kv(KV_PC_CODE, code.as_bytes())
+                    .map_err(|e| e.to_string())?;
+                code
+            }
+        };
+
         let signing_key = match store
             .get_kv(KV_PC_SIGNING_KEY_DPAPI)
             .map_err(|e| e.to_string())?
@@ -90,6 +103,7 @@ impl CommandEngine {
 
         Ok(Arc::new(Self {
             pc_id,
+            pc_code,
             pc_name,
             signing_key,
             signing_pubkey_spki_b64,
@@ -135,6 +149,48 @@ impl CommandEngine {
             req,
             now_ms(),
         )
+    }
+
+    pub fn create_pin_pairing(&self) -> ShortCodePairingSession {
+        self.pairing.create_pin_session(&self.pc_code, now_ms())
+    }
+
+    pub fn active_pin_pairing(&self) -> Option<ShortCodePairingSession> {
+        self.pairing.active_pin_session(&self.pc_code, now_ms())
+    }
+
+    pub fn list_pending_pairings(&self) -> Vec<PendingPairingRequest> {
+        self.pairing.list_pending()
+    }
+
+    pub fn submit_pin_pairing(
+        &self,
+        tls_cert_sha256: &str,
+        pin: &str,
+        device_id: &str,
+        device_name: &str,
+        device_pubkey_spki_b64: &str,
+        transport: &str,
+    ) -> Result<PendingPairingRequest, String> {
+        self.pairing.submit_pin_request(
+            tls_cert_sha256,
+            &self.signing_pubkey_spki_b64,
+            pin,
+            device_id,
+            device_name,
+            device_pubkey_spki_b64,
+            transport,
+            now_ms(),
+        )
+    }
+
+    pub fn approve_pending_pairing(&self, device_id: &str) -> Result<PairedDevice, String> {
+        let store = self.store.lock().unwrap();
+        self.pairing.approve_pending(&store, device_id, now_ms())
+    }
+
+    pub fn reject_pending_pairing(&self, device_id: &str) -> bool {
+        self.pairing.reject_pending(device_id)
     }
 
     pub fn list_devices(&self) -> Vec<PairedDevice> {

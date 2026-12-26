@@ -281,6 +281,11 @@ pub fn run() {
             commands::remote::remote_get_supabase_status,
             commands::remote::remote_configure_supabase,
             commands::remote::remote_clear_supabase,
+            commands::remote::remote_create_pin_pairing,
+            commands::remote::remote_get_pin_pairing,
+            commands::remote::remote_list_pending_pairings,
+            commands::remote::remote_approve_pending_pairing,
+            commands::remote::remote_reject_pending_pairing,
         ]);
 
     #[cfg(desktop)]
