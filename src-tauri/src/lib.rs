@@ -277,6 +277,7 @@ pub fn run() {
             commands::remote::remote_list_allowlist,
             commands::remote::remote_approve_app,
             commands::remote::remote_remove_allowlist_app,
+            commands::remote::remote_get_live_view_status,
         ]);
 
     #[cfg(desktop)]

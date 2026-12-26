@@ -1,6 +1,8 @@
 pub mod crypto;
 pub mod dpapi;
 pub mod engine;
+pub mod executors;
+pub mod live_view;
 pub mod pairing;
 pub mod protocol;
 pub mod server_tls;
@@ -8,6 +10,7 @@ pub mod stats;
 pub mod store;
 
 pub use engine::{now_ms, CommandEngine};
+pub use live_view::{detect_live_view_status, LiveViewStatus};
 pub use protocol::{
     AckEnvelope, CommandEnvelope, DevicePermissions, PairRequest, PairResponse, PairingPayload,
     RemoteAction, StatsPayload, PROTOCOL_VERSION,
@@ -186,5 +189,87 @@ mod tests {
         let stats = collect_stats(now_ms());
         assert!(stats.ram_total_mb > 0);
         assert!(stats.dgpu_status.contains("NVML skipped"));
+    }
+
+    #[test]
+    fn launch_app_rejects_unapproved_and_ignores_injected_path() {
+        let engine = CommandEngine::open_in_memory("TestPC".into()).unwrap();
+        let phone_key = generate_p256_keypair();
+        let phone_pub = export_public_key_spki_b64(phone_key.verifying_key()).unwrap();
+        let qr = engine.create_pairing_payload("127.0.0.1:18443", "fp");
+        assert!(engine
+            .complete_pairing(&PairRequest {
+                secret: qr.secret,
+                device_id: "phone-1".into(),
+                device_name: "Phone".into(),
+                device_pubkey_spki_b64: phone_pub,
+            })
+            .ok);
+
+        let ts = now_ms();
+        let cmd = make_signed_cmd(
+            &phone_key,
+            "phone-1",
+            "launch-001",
+            RemoteAction::LaunchApp,
+            ts,
+            ts + 15_000,
+            r#"{"app_id":"evil-id","path":"C:\\Windows\\System32\\cmd.exe","args":"/c calc"}"#,
+        );
+        let ack = engine.handle_command(&cmd, "lan");
+        assert!(!ack.ok);
+        assert_eq!(ack.error_code.as_deref(), Some("app_not_allowlisted"));
+    }
+
+    #[test]
+    fn media_key_and_volume_validate_payload() {
+        let engine = CommandEngine::open_in_memory("TestPC".into()).unwrap();
+        let phone_key = generate_p256_keypair();
+        let phone_pub = export_public_key_spki_b64(phone_key.verifying_key()).unwrap();
+        let qr = engine.create_pairing_payload("127.0.0.1:18443", "fp");
+        assert!(engine
+            .complete_pairing(&PairRequest {
+                secret: qr.secret,
+                device_id: "phone-1".into(),
+                device_name: "Phone".into(),
+                device_pubkey_spki_b64: phone_pub,
+            })
+            .ok);
+
+        let ts = now_ms();
+        let bad_media = make_signed_cmd(
+            &phone_key,
+            "phone-1",
+            "media-001",
+            RemoteAction::MediaKey,
+            ts,
+            ts + 15_000,
+            r#"{"key":"arbitrary_vk"}"#,
+        );
+        assert_eq!(
+            engine.handle_command(&bad_media, "lan").error_code.as_deref(),
+            Some("invalid_payload")
+        );
+
+        let bad_vol = make_signed_cmd(
+            &phone_key,
+            "phone-1",
+            "vol-001",
+            RemoteAction::SetVolume,
+            ts,
+            ts + 15_000,
+            r#"{"level":"loud"}"#,
+        );
+        assert_eq!(
+            engine.handle_command(&bad_vol, "lan").error_code.as_deref(),
+            Some("invalid_payload")
+        );
+    }
+
+    #[test]
+    fn live_view_status_includes_full_control_notice() {
+        let status = detect_live_view_status();
+        assert!(status.security_notice.contains("full control"));
+        assert!(!status.guidance.is_empty());
     }
 }

@@ -3,6 +3,7 @@ use crate::crypto::{
     import_private_key_pkcs8_der, sign_der_b64, verify_der_b64,
 };
 use crate::dpapi;
+use crate::executors::{self, MediaKeyAction};
 use crate::pairing::PairingManager;
 use crate::protocol::{
     ack_signing_bytes, command_signing_bytes, AckEnvelope, CommandEnvelope, PairRequest,
@@ -334,7 +335,7 @@ impl CommandEngine {
             return self.reject(cmd, transport, ts, "permission_denied", "Action not allowed for device");
         }
 
-        // 8. Dispatch allowlisted command (Phase 1: Ping, GetStats, Lock)
+        // 8. Dispatch allowlisted command (all MVP actions)
         let result: Result<String, (&str, String)> = match cmd.action {
             RemoteAction::Ping => Ok(serde_json::json!({ "pc_ts_ms": ts }).to_string()),
             RemoteAction::GetStats => {
@@ -345,10 +346,75 @@ impl CommandEngine {
             RemoteAction::Lock => lock_exec()
                 .map(|_| r#"{"locked":true}"#.to_string())
                 .map_err(|e| ("exec_error", e)),
-            _ => Err((
-                "not_implemented",
-                format!("Action '{}' arrives in Phase 3", cmd.action.as_str()),
-            )),
+            RemoteAction::Sleep => executors::sleep_pc()
+                .map(|_| r#"{"sleeping":true}"#.to_string())
+                .map_err(|e| ("exec_error", e)),
+            RemoteAction::Restart => executors::restart_pc()
+                .map(|_| r#"{"restarting":true}"#.to_string())
+                .map_err(|e| ("exec_error", e)),
+            RemoteAction::Shutdown => executors::shutdown_pc()
+                .map(|_| r#"{"shutting_down":true}"#.to_string())
+                .map_err(|e| ("exec_error", e)),
+            RemoteAction::SetVolume => {
+                let parsed: Result<serde_json::Value, _> = serde_json::from_str(&cmd.payload_json);
+                let level = parsed
+                    .ok()
+                    .and_then(|v| v.get("level").and_then(|n| n.as_f64()))
+                    .map(|n| n as f32);
+                match level {
+                    Some(lvl) => executors::set_volume(lvl)
+                        .map(|applied| serde_json::json!({ "level": applied }).to_string())
+                        .map_err(|e| ("exec_error", e)),
+                    None => Err(("invalid_payload", "Expected {\"level\": 0..100}".to_string())),
+                }
+            }
+            RemoteAction::ToggleMute => executors::toggle_mute()
+                .map(|muted| serde_json::json!({ "muted": muted }).to_string())
+                .map_err(|e| ("exec_error", e)),
+            RemoteAction::MediaKey => {
+                let parsed: Result<serde_json::Value, _> = serde_json::from_str(&cmd.payload_json);
+                let key_str = parsed
+                    .ok()
+                    .and_then(|v| v.get("key").and_then(|k| k.as_str()).map(str::to_string));
+                match key_str.and_then(|k| MediaKeyAction::parse(&k).ok()) {
+                    Some(key) => executors::send_media_key(key)
+                        .map(|_| r#"{"sent":true}"#.to_string())
+                        .map_err(|e| ("exec_error", e)),
+                    None => Err((
+                        "invalid_payload",
+                        "Expected {\"key\": \"play_pause|next|prev|stop\"}".to_string(),
+                    )),
+                }
+            }
+            RemoteAction::LaunchApp => {
+                // Only `app_id` is ever read; any `path`/`args` fields in payload_json are strictly ignored.
+                let parsed: Result<serde_json::Value, _> = serde_json::from_str(&cmd.payload_json);
+                let app_id = parsed
+                    .ok()
+                    .and_then(|v| v.get("app_id").and_then(|k| k.as_str()).map(str::to_string));
+                let Some(app_id) = app_id else {
+                    return self.reject(cmd, transport, ts, "invalid_payload", "Expected {\"app_id\": \"...\"}");
+                };
+                let app_opt = self
+                    .store
+                    .lock()
+                    .unwrap()
+                    .get_allowlisted_app(&app_id)
+                    .ok()
+                    .flatten();
+                let Some(app) = app_opt else {
+                    return self.reject(
+                        cmd,
+                        transport,
+                        ts,
+                        "app_not_allowlisted",
+                        "App ID is not approved on this PC",
+                    );
+                };
+                executors::launch_allowlisted_app(&app)
+                    .map(|_| serde_json::json!({ "launched": app.app_id, "title": app.title }).to_string())
+                    .map_err(|e| ("exec_error", e))
+            }
         };
 
         let store = self.store.lock().unwrap();

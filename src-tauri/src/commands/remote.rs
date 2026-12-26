@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex};
 use tauri::{Manager, State};
 use vertex_remote::{
-    now_ms, start_lan_server, AllowlistedApp, AuditLogEntry, CommandEngine, PairedDevice,
-    PairingPayload, TlsServerHandle, DEFAULT_LAN_PORT,
+    detect_live_view_status, now_ms, start_lan_server, AllowlistedApp, AuditLogEntry,
+    CommandEngine, LiveViewStatus, PairedDevice, PairingPayload, TlsServerHandle, DEFAULT_LAN_PORT,
 };
 
 pub struct RemoteState {
@@ -146,4 +146,9 @@ pub fn remote_approve_app(
 #[tauri::command]
 pub fn remote_remove_allowlist_app(state: State<'_, RemoteState>, app_id: String) -> Result<bool, String> {
     state.engine.remove_allowlisted_app(&app_id)
+}
+
+#[tauri::command]
+pub fn remote_get_live_view_status() -> LiveViewStatus {
+    detect_live_view_status()
 }
