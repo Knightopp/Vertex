@@ -80,28 +80,43 @@ export default function Remote() {
 
   useEffect(() => {
     if (!pairedPc || !user) return;
-    const topic = `remote:pc:${pairedPc.owner_id}:${pairedPc.pc_id}`;
-    const ch = supabase.channel(topic, {
-      config: { broadcast: { self: false, ack: true }, private: true },
-    });
+    let cancelled = false;
+    let ch: ReturnType<typeof supabase.channel> | null = null;
 
-    ch.on("broadcast", { event: "ack" }, (msg: any) => {
-      const ack = msg?.payload;
-      if (ack?.cmd_id && pendingAckRef.current.has(ack.cmd_id)) {
-        const resolver = pendingAckRef.current.get(ack.cmd_id)!;
-        pendingAckRef.current.delete(ack.cmd_id);
-        resolver(ack);
+    (async () => {
+      const { data } = await supabase.auth.getSession();
+      if (data.session?.access_token) {
+        await supabase.realtime.setAuth(data.session.access_token);
       }
-    });
+      if (cancelled) return;
 
-    ch.subscribe((s) => {
-      if (s === "SUBSCRIBED") setStatus("Connected (Supabase)");
-      else if (s === "CHANNEL_ERROR" || s === "TIMED_OUT") setStatus("Disconnected");
-    });
+      const topic = `remote:pc:${pairedPc.owner_id}:${pairedPc.pc_id}`;
+      ch = supabase.channel(topic, {
+        config: { broadcast: { self: false, ack: true }, private: true },
+      });
 
-    channelRef.current = ch;
+      ch.on("broadcast", { event: "ack" }, (msg: any) => {
+        const ack = msg?.payload;
+        if (ack?.cmd_id && pendingAckRef.current.has(ack.cmd_id)) {
+          const resolver = pendingAckRef.current.get(ack.cmd_id)!;
+          pendingAckRef.current.delete(ack.cmd_id);
+          resolver(ack);
+        }
+      });
+
+      ch.subscribe((s, err) => {
+        if (s === "SUBSCRIBED") setStatus("Connected (Supabase)");
+        else if (s === "CHANNEL_ERROR" || s === "TIMED_OUT") {
+          setStatus(`Disconnected${err?.message ? `: ${err.message}` : ""}`);
+        }
+      });
+
+      channelRef.current = ch;
+    })();
+
     return () => {
-      supabase.removeChannel(ch);
+      cancelled = true;
+      if (ch) supabase.removeChannel(ch);
       channelRef.current = null;
     };
   }, [pairedPc?.pc_id, pairedPc?.owner_id, user?.id]);
@@ -145,6 +160,11 @@ export default function Remote() {
         return;
       }
 
+      const { data: sessData } = await supabase.auth.getSession();
+      if (sessData.session?.access_token) {
+        await supabase.realtime.setAuth(sessData.session.access_token);
+      }
+
       const identity = await getOrCreateDeviceIdentity();
       const topic = `remote:pc:${pc.owner_id}:${pc.pc_id}`;
       const ch = supabase.channel(topic, {
@@ -152,7 +172,7 @@ export default function Remote() {
       });
 
       const pairDone = await new Promise<{ status: string; sas_code?: string; error?: string }>((resolve) => {
-        const timer = setTimeout(() => resolve({ status: "timeout", error: "PC did not respond" }), 8000);
+        const timer = setTimeout(() => resolve({ status: "timeout", error: "PC did not respond (is Remote + PIN active on PC?)" }), 8000);
         ch.on("broadcast", { event: "pair_status" }, (msg: any) => {
           const p = msg?.payload;
           if (p?.device_id === identity.deviceId) {
@@ -160,7 +180,7 @@ export default function Remote() {
             resolve(p);
           }
         });
-        ch.subscribe(async (s) => {
+        ch.subscribe(async (s, err) => {
           if (s === "SUBSCRIBED") {
             await ch.send({
               type: "broadcast",
@@ -173,6 +193,9 @@ export default function Remote() {
                 tls_cert_sha256: pc.tls_cert_sha256 ?? "",
               },
             });
+          } else if (s === "CHANNEL_ERROR" || s === "TIMED_OUT") {
+            clearTimeout(timer);
+            resolve({ status: "error", error: `Channel ${s}${err?.message ? `: ${err.message}` : ""}` });
           }
         });
       });
