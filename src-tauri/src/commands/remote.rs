@@ -187,7 +187,9 @@ pub fn remote_get_live_view_status() -> LiveViewStatus {
 
 #[tauri::command]
 pub fn remote_get_supabase_status(state: State<'_, RemoteState>) -> SupabaseRelayStatus {
-    let configured = load_supabase_config(&state.engine).is_some();
+    let saved = load_supabase_config(&state.engine);
+    let configured = saved.is_some();
+    let saved_uid = saved.map(|(c, _)| c.owner_uid);
     let guard = state.supabase.lock().unwrap();
     if let Some(h) = guard.as_ref() {
         h.status(configured)
@@ -196,7 +198,7 @@ pub fn remote_get_supabase_status(state: State<'_, RemoteState>) -> SupabaseRela
             configured,
             running: false,
             connected: false,
-            owner_uid: None,
+            owner_uid: saved_uid,
             topic: None,
             last_error: None,
         }

@@ -146,7 +146,7 @@ export default function RemoteSettings() {
     return () => clearInterval(t);
   }, [pinSession]);
 
-  const publishPcToSupabase = async (s: RemoteStatus, ownerUid: string) => {
+  const publishPcToSupabase = useCallback(async (s: RemoteStatus, ownerUid: string) => {
     const { error } = await supabase.from("remote_pcs").upsert({
       pc_code: s.pcCode,
       owner_id: ownerUid,
@@ -159,8 +159,24 @@ export default function RemoteSettings() {
     });
     if (error) {
       toast.error(`Failed to publish PC code: ${error.message}`);
+      return false;
     }
-  };
+    return true;
+  }, []);
+
+  // Auto-publish PC Device Code to Supabase whenever Remote is enabled and Supabase Relay is configured
+  useEffect(() => {
+    if (!status?.enabled || !supaStatus?.configured || !supaStatus.ownerUid) return;
+    publishPcToSupabase(status, supaStatus.ownerUid);
+  }, [
+    status?.enabled,
+    status?.lanAddr,
+    status?.tlsCertSha256,
+    status?.pcCode,
+    supaStatus?.configured,
+    supaStatus?.ownerUid,
+    publishPcToSupabase,
+  ]);
 
   const toggleEnabled = async () => {
     if (!status || busy) return;
@@ -263,10 +279,12 @@ export default function RemoteSettings() {
         accessToken: data.session.access_token,
       });
       setSupaStatus(next);
-      if (status) {
-        await publishPcToSupabase(status, data.session.user.id);
+      const freshStatus = await invoke<RemoteStatus>("remote_get_status");
+      setStatus(freshStatus);
+      const published = await publishPcToSupabase(freshStatus, data.session.user.id);
+      if (published) {
+        toast.success(`Published ${freshStatus.pcCode} & Supabase relay connected!`);
       }
-      toast.success("PC code published & Supabase relay connected!");
     } catch (e: any) {
       toast.error(`Supabase relay error: ${e}`);
     }
@@ -442,12 +460,30 @@ export default function RemoteSettings() {
               </p>
             </div>
             {supaStatus?.configured ? (
-              <button
-                onClick={disconnectSupabaseRelay}
-                className="px-4 py-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-400 text-xs font-bold shrink-0"
-              >
-                Disconnect
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={async () => {
+                    if (!status) return;
+                    const { data } = await supabase.auth.getSession();
+                    const uid = data.session?.user?.id || supaStatus.ownerUid;
+                    if (!uid) {
+                      toast.error("Sign in to your Vertex Supabase account first.");
+                      return;
+                    }
+                    const ok = await publishPcToSupabase(status, uid);
+                    if (ok) toast.success(`Published ${status.pcCode} to cloud!`);
+                  }}
+                  className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold"
+                >
+                  Re-publish Code
+                </button>
+                <button
+                  onClick={disconnectSupabaseRelay}
+                  className="px-4 py-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-400 text-xs font-bold"
+                >
+                  Disconnect
+                </button>
+              </div>
             ) : (
               <button
                 onClick={connectSupabaseRelay}

@@ -132,8 +132,15 @@ export default function Remote() {
         .eq("pc_code", cleanCode)
         .maybeSingle();
 
-      if (error || !pc) {
-        toast.error("PC not found for that code. Make sure Supabase Relay is enabled on your PC.");
+      if (error) {
+        toast.error(`Lookup failed: ${error.message}`);
+        setPairingBusy(false);
+        return;
+      }
+      if (!pc) {
+        toast.error(
+          `Code ${cleanCode} not found under your signed-in account. Click "Connect Account" or "Re-publish Code" on your PC (make sure both devices use the exact same Vertex account).`
+        );
         setPairingBusy(false);
         return;
       }
