@@ -1,6 +1,11 @@
 name: Build Vertex Android APK
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to upload APK to (optional)'
+        required: false
+        default: 'v1.8.0-remote.2'
   push:
     tags:
       - 'v*-remote*'
@@ -43,7 +48,7 @@ jobs:
           echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> $GITHUB_ENV
 
       - name: Build Vertex Android APK (com.vazorism.app)
-        run: pnpm tauri android build --apk true --target aarch64 --debug
+        run: pnpm tauri android build --apk --target aarch64 --debug
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -52,10 +57,13 @@ jobs:
           path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
 
-      - name: Attach APK to GitHub Release (on tag)
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Attach APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          APK=$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -n 1)
-          gh release upload "${GITHUB_REF_NAME}" "$APK" --clobber || true
+          if [[ "$TAG" == v* ]]; then
+            APK=$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -n 1)
+            cp "$APK" /tmp/Vertex-android-debug.apk
+            gh release upload "$TAG" /tmp/Vertex-android-debug.apk --clobber
+          fi
