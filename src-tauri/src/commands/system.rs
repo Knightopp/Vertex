@@ -483,37 +483,45 @@ lazy_static::lazy_static! {
 
 #[tauri::command]
 pub fn start_recording(app_handle: tauri::AppHandle) -> Result<String, String> {
-    use tauri::Manager;
-    use std::os::windows::process::CommandExt;
-    let mut proc = FF_PROCESS.lock().unwrap();
-    if proc.is_some() {
-        return Err("Recording already in progress".into());
-    }
+    #[cfg(target_os = "windows")]
+    {
+        use tauri::Manager;
+        use std::os::windows::process::CommandExt;
+        let mut proc = FF_PROCESS.lock().unwrap();
+        if proc.is_some() {
+            return Err("Recording already in progress".into());
+        }
 
-    let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
-    let desktop_dir = app_handle.path().desktop_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let recordings_dir = desktop_dir.join("Vertex Agent").join("Recordings");
-    std::fs::create_dir_all(&recordings_dir).map_err(|e| e.to_string())?;
-    
-    let filepath = recordings_dir.join(format!("Record_{}.mp4", timestamp));
-    
-    // Attempt to spawn ffmpeg using gdigrab
-    let child = ProcessCommand::new("ffmpeg")
-        .creation_flags(0x08000000)
-        .args(&[
-            "-f", "gdigrab",
-            "-framerate", "30",
-            "-i", "desktop",
-            "-c:v", "libx264",
-            "-preset", "ultrafast",
-            "-pix_fmt", "yuv420p",
-            filepath.to_str().unwrap()
-        ])
-        .spawn()
-        .map_err(|e| format!("Failed to spawn ffmpeg (ensure it is in PATH): {}", e))?;
+        let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+        let desktop_dir = app_handle.path().desktop_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let recordings_dir = desktop_dir.join("Vertex Agent").join("Recordings");
+        std::fs::create_dir_all(&recordings_dir).map_err(|e| e.to_string())?;
         
-    *proc = Some(child);
-    Ok(filepath.to_string_lossy().into_owned())
+        let filepath = recordings_dir.join(format!("Record_{}.mp4", timestamp));
+        
+        // Attempt to spawn ffmpeg using gdigrab
+        let child = ProcessCommand::new("ffmpeg")
+            .creation_flags(0x08000000)
+            .args(&[
+                "-f", "gdigrab",
+                "-framerate", "30",
+                "-i", "desktop",
+                "-c:v", "libx264",
+                "-preset", "ultrafast",
+                "-pix_fmt", "yuv420p",
+                filepath.to_str().unwrap()
+            ])
+            .spawn()
+            .map_err(|e| format!("Failed to spawn ffmpeg (ensure it is in PATH): {}", e))?;
+            
+        *proc = Some(child);
+        Ok(filepath.to_string_lossy().into_owned())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app_handle;
+        Err("Not implemented on this OS".into())
+    }
 }
 
 #[tauri::command]
